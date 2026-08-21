@@ -1,12 +1,10 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { ClientOnly } from "@tanstack/react-router";
 import { Suspense, lazy, useCallback, useMemo, useRef, useState, useEffect } from "react";
 import * as turf from "@turf/turf";
-import { AnalyticsPanel } from "@/components/live/analytics-panel";
-import { AnomalyFeed } from "@/components/live/anomaly-feed";
 import { ClearLakeModal } from "@/components/live/clear-lake-modal";
 import { DetailPanel } from "@/components/live/detail-panel";
-import { LakeSearchBar } from "@/components/live/filter-bar";
+import { LocationSearchBar } from "@/components/live/location-search-bar";
 import { LiveStreamHud } from "@/components/live/live-stream-hud";
 import { LiveTelemetryModal } from "@/components/live/live-telemetry-modal";
 import { PiSettingsModal } from "@/components/live/pi-settings-modal";
@@ -17,26 +15,20 @@ import {
   type HardwareTelemetryPacket,
 } from "@/lib/robot-telemetry-service";
 import {
-  ANOMALIES,
   strHash,
   type GridSensorData,
   type LakeEntity,
 } from "@/lib/water-data";
+import { useKeyboardArrowNav } from "@/lib/keyboard-nav";
 import {
-  Activity,
-  AlertCircle,
-  ChevronDown,
   Crosshair,
   Layers,
   Play,
   Plus,
-  Radio,
   RefreshCw,
   Settings,
   Square,
   Trash2,
-  Waves,
-  X,
 } from "lucide-react";
 
 const LiveMap = lazy(() => import("@/components/live/live-map"));
@@ -68,6 +60,7 @@ function BasinObservatory() {
     return [];
   });
 
+  const [draftLake, setDraftLake] = useState<LakeEntity | null>(null);
   const [selectedLakeId, setSelectedLakeId] = useState<string | null>(null);
   const [selectedGrid, setSelectedGrid] = useState<GridSensorData | null>(null);
   const [styleId, setStyleId] = useState(BASEMAPS[0]!.id);
@@ -93,14 +86,8 @@ function BasinObservatory() {
   const [showStreamHud, setShowStreamHud] = useState(false);
   const sessionRunIndexRef = useRef(0);
   const streamIntervalRef = useRef<NodeJS.Timeout | null>(null);
-
-  // Top navigation popover dropdown states
-  const [showAnalyticsDropdown, setShowAnalyticsDropdown] = useState(false);
-  const [showThreatsDropdown, setShowThreatsDropdown] = useState(false);
-
-  const analyticsDropdownRef = useRef<HTMLDivElement | null>(null);
-  const threatsDropdownRef = useRef<HTMLDivElement | null>(null);
   const mapHandle = useRef<MapHandle | null>(null);
+  const topNavRef = useKeyboardArrowNav<HTMLElement>(true);
 
   useEffect(() => {
     try {
@@ -109,25 +96,6 @@ function BasinObservatory() {
       /* noop */
     }
   }, [lakes]);
-
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (
-        analyticsDropdownRef.current &&
-        !analyticsDropdownRef.current.contains(e.target as Node)
-      ) {
-        setShowAnalyticsDropdown(false);
-      }
-      if (
-        threatsDropdownRef.current &&
-        !threatsDropdownRef.current.contains(e.target as Node)
-      ) {
-        setShowThreatsDropdown(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
 
   const selectedLake = useMemo(() => {
     return lakes.find((l) => l.id === selectedLakeId) ?? null;
@@ -166,7 +134,7 @@ function BasinObservatory() {
       boundary: [number, number][];
     }) => {
       const id = `lake-${strHash(name + Date.now())}`;
-      const newLake: LakeEntity = {
+      const newDraft: LakeEntity = {
         id,
         name,
         zone: zone || "South",
@@ -181,11 +149,12 @@ function BasinObservatory() {
         robotUnit: `SCRUB-R${Math.floor(100 + Math.random() * 900)}`,
       };
 
-      setLakes((prev) => [newLake, ...prev]);
-      setSelectedLakeId(newLake.id);
+      // Set as draft so user can edit name/zone/vertices before saving
+      setDraftLake(newDraft);
+      setSelectedLakeId(null);
       setSelectedGrid(null);
       setIsDetectingWater(false);
-      setIsEditingBoundary(true);
+      setIsEditingBoundary(true); // Opens the floating Save & Edit toolbar!
     },
     [],
   );
@@ -197,24 +166,45 @@ function BasinObservatory() {
       name?: string,
       zone?: string,
     ) => {
-      setLakes((prev) =>
-        prev.map((l) => {
-          if (l.id === lakeId) {
-            return {
-              ...l,
-              name: name || l.name,
-              zone: zone || l.zone,
-              boundary: boundaryPoints,
-              boundaryLocked: true, // PERMANENTLY LOCKED
-            };
-          }
-          return l;
-        }),
-      );
+      if (draftLake) {
+        // Officially commit the drafted lake into registered lakes list
+        const finalLake: LakeEntity = {
+          ...draftLake,
+          name: name || draftLake.name,
+          zone: zone || draftLake.zone,
+          boundary: boundaryPoints,
+          boundaryLocked: true, // Permanent lock after save
+        };
+        setLakes((prev) => [finalLake, ...prev]);
+        setSelectedLakeId(finalLake.id);
+        setDraftLake(null);
+      } else {
+        setLakes((prev) =>
+          prev.map((l) => {
+            if (l.id === lakeId) {
+              return {
+                ...l,
+                name: name || l.name,
+                zone: zone || l.zone,
+                boundary: boundaryPoints,
+                boundaryLocked: true,
+              };
+            }
+            return l;
+          }),
+        );
+      }
       setIsEditingBoundary(false);
+      setIsDetectingWater(false);
     },
-    [],
+    [draftLake],
   );
+
+  const handleCancelEditBoundary = useCallback(() => {
+    setDraftLake(null);
+    setIsEditingBoundary(false);
+    setIsDetectingWater(false);
+  }, []);
 
   const handleClearLake = useCallback(
     (lakeId: string) => {
@@ -435,33 +425,33 @@ function BasinObservatory() {
   return (
     <div className="dark relative flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
       {/* ================= TOP NAVIGATION BAR ================= */}
-      <header className="z-[500] flex h-14 shrink-0 items-center justify-between border-b border-border/80 bg-background/95 px-4 shadow-sm backdrop-blur-md">
-        {/* Left Branding */}
-        <div className="flex items-center gap-3">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-md">
-            <Waves className="size-4" />
+      <header
+        ref={topNavRef}
+        className="z-[500] flex h-16 shrink-0 items-center justify-between border-b border-border/80 bg-background/95 px-6 shadow-sm backdrop-blur-md"
+      >
+        {/* Left Branding (SCRUB Observatory text, logo removed) */}
+        <div className="flex flex-col justify-center">
+          <div className="flex items-center gap-2">
+            <span className="font-display text-base font-bold tracking-tight text-foreground">
+              SCRUB
+            </span>
+            <span className="rounded bg-primary/10 px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wider text-primary border border-primary/20">
+              Observatory
+            </span>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-display text-sm font-bold tracking-tight text-foreground">
-                SCRUB
-              </span>
-              <span className="rounded bg-primary/10 px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wider text-primary">
-                Observatory
-              </span>
-            </div>
-            <div className="text-[10px] text-muted-foreground hidden sm:block">
-              Bengaluru Water Quality & Environmental Intelligence
-            </div>
+          <div className="text-[10.5px] text-muted-foreground hidden sm:block">
+            Bengaluru Water Quality & Environmental Intelligence
           </div>
         </div>
 
-        {/* Center / Right Controls & Dropdown Triggers */}
-        <div className="flex items-center gap-2">
-          {/* Registered Lakes Search */}
-          <LakeSearchBar
+        {/* Center / Right Controls with clean balanced spacing */}
+        <div className="flex items-center gap-3">
+          {/* Area, Locality & Lake Search (Map Geocoder) */}
+          <LocationSearchBar
             lakes={lakes}
-            selectedLake={selectedLake}
+            onNavigateToLocation={(lng, lat, zoom) => {
+              mapHandle.current?.flyTo(lng, lat, zoom || 15.0);
+            }}
             onSelectLake={handleSelectLake}
           />
 
@@ -481,7 +471,7 @@ function BasinObservatory() {
             </span>
           </button>
 
-          {/* ================= START / STOP STREAM BUTTON (0.5 Hz · 2s Lag) ================= */}
+          {/* ================= START / STOP STREAM BUTTON ================= */}
           <div className="flex items-center rounded-lg border border-border/80 bg-background/90 p-0.5 shadow-sm">
             {!isStreaming ? (
               <button
@@ -495,7 +485,7 @@ function BasinObservatory() {
                 ) : (
                   <Play className="size-3.5 fill-current" />
                 )}
-                <span>{isFetchingTelemetry ? "Locking GPS..." : "Start Stream"}</span>
+                <span>{isFetchingTelemetry ? "Starting..." : "Start"}</span>
               </button>
             ) : (
               <button
@@ -504,7 +494,7 @@ function BasinObservatory() {
                 title="Stop real-time sensor streaming"
               >
                 <Square className="size-3.5 fill-current" />
-                <span>Stop Stream</span>
+                <span>Stop</span>
               </button>
             )}
 
@@ -517,81 +507,8 @@ function BasinObservatory() {
             </button>
           </div>
 
-          {/* 1. Reclamation Analytics Dropdown Trigger */}
-          <div ref={analyticsDropdownRef} className="relative">
-            <button
-              onClick={() => {
-                setShowAnalyticsDropdown((prev) => !prev);
-                setShowThreatsDropdown(false);
-              }}
-              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all ${
-                showAnalyticsDropdown
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border/80 bg-background/90 text-foreground hover:bg-accent"
-              }`}
-              title="Toggle Reclamation Analytics"
-            >
-              <Activity className="size-3.5" />
-              <span className="hidden md:inline">Analytics</span>
-              <ChevronDown className={`size-3 transition-transform ${showAnalyticsDropdown ? "rotate-180" : ""}`} />
-            </button>
-
-            {/* Analytics Popover Dropdown */}
-            {showAnalyticsDropdown && (
-              <div className="absolute right-0 top-full z-[800] mt-2 w-[340px] max-w-[90vw] animate-in fade-in zoom-in-95 duration-150">
-                <AnalyticsPanel lakes={lakes} selectedLake={selectedLake} />
-              </div>
-            )}
-          </div>
-
-          {/* 2. Threat & Anomaly Feed Dropdown Trigger */}
-          <div ref={threatsDropdownRef} className="relative">
-            <button
-              onClick={() => {
-                setShowThreatsDropdown((prev) => !prev);
-                setShowAnalyticsDropdown(false);
-              }}
-              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all ${
-                showThreatsDropdown
-                  ? "border-amber-500 bg-amber-500 text-black font-bold"
-                  : "border-border/80 bg-background/90 text-foreground hover:bg-accent"
-              }`}
-              title="Toggle Threat & Anomaly Feed"
-            >
-              <span className="relative flex size-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full size-2 bg-red-500"></span>
-              </span>
-              <AlertCircle className="size-3.5" />
-              <span className="hidden md:inline">Threats</span>
-              <ChevronDown className={`size-3 transition-transform ${showThreatsDropdown ? "rotate-180" : ""}`} />
-            </button>
-
-            {/* Threats Popover Dropdown */}
-            {showThreatsDropdown && (
-              <div className="absolute right-0 top-full z-[800] mt-2 w-[380px] max-w-[90vw] animate-in fade-in zoom-in-95 duration-150">
-                <AnomalyFeed
-                  lakes={lakes}
-                  onSelectLake={(lake) => {
-                    handleSelectLake(lake);
-                    setShowThreatsDropdown(false);
-                  }}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Basemap Switcher (Dark / Light / Satellite) */}
+          {/* Basemap Switcher (Map / Satellite) */}
           <MapHud styleId={styleId} onStyle={setStyleId} />
-
-          {/* Mission Ops Link */}
-          <Link
-            to="/ops"
-            className="hidden sm:flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary transition-all hover:bg-primary hover:text-primary-foreground"
-          >
-            <span>Mission Ops</span>
-            <span>→</span>
-          </Link>
         </div>
       </header>
 
@@ -658,7 +575,7 @@ function BasinObservatory() {
                           active ? "text-primary-foreground/80" : "text-muted-foreground"
                         }`}
                       >
-                        {l.areaHa} ha · {l.boundaryLocked ? "🔒 Locked" : "✏️ Draft"}
+                        {l.areaHa} ha · Locked
                       </div>
                     </button>
 
@@ -707,7 +624,7 @@ function BasinObservatory() {
             <Suspense fallback={<div className="grid h-full place-items-center font-mono text-xs text-muted-foreground">INITIALISING OBSERVATORY MAP…</div>}>
               <LiveMap
                 lakes={lakes}
-                selectedLake={selectedLake}
+                selectedLake={draftLake || selectedLake}
                 selectedGridId={selectedGrid?.id ?? null}
                 robotLocation={robotLocation}
                 onSelectLake={handleSelectLake}
@@ -718,10 +635,7 @@ function BasinObservatory() {
                 isEditingBoundary={isEditingBoundary}
                 onWaterDetected={handleWaterDetected}
                 onSaveCustomBoundary={handleSaveCustomBoundary}
-                onCancelEditBoundary={() => {
-                  setIsEditingBoundary(false);
-                  setIsDetectingWater(false);
-                }}
+                onCancelEditBoundary={handleCancelEditBoundary}
               />
             </Suspense>
           </ClientOnly>
@@ -744,14 +658,7 @@ function BasinObservatory() {
           {/* Prompt banner when Detect Mode is active */}
           {isDetectingWater && (
             <div className="absolute top-4 left-1/2 z-[700] -translate-x-1/2 rounded-full border border-cyan-400/50 bg-background/95 px-4 py-2 text-xs font-semibold text-cyan-400 shadow-2xl backdrop-blur-md animate-pulse">
-              🎯 Click directly over any real lake or water body on the map to extract its boundary!
-            </div>
-          )}
-
-          {/* Floating Empty Selection Helper */}
-          {!selectedLake && !isDetectingWater && !isEditingBoundary && !isStreaming && !latestPacket && (
-            <div className="pointer-events-none absolute bottom-6 left-1/2 z-[300] -translate-x-1/2 rounded-full border border-border/80 bg-background/90 px-4 py-2 text-xs font-medium text-muted-foreground shadow-lg backdrop-blur-md">
-              💡 Click &quot;Start Stream&quot; to lock machine GPS and stream real-time sensor data at 0.5 Hz
+              Click directly over any real lake or water body on the map to extract its boundary.
             </div>
           )}
 

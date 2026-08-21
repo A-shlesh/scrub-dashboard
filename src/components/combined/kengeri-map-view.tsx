@@ -268,12 +268,12 @@ export function KengeriMapView({
       {selectedHotspot && (
         <div className="absolute bottom-3 left-3 z-30 max-w-xs border border-red-500/60 bg-popover/95 p-2.5 font-mono text-[10px] shadow-xl backdrop-blur-md">
           <div className="flex items-center justify-between border-b border-panel-border pb-1 text-red-400">
-            <span className="font-bold">⚠ HOTSPOT TELEMETRY #{selectedHotspot.index}</span>
+            <span className="font-bold">HOTSPOT TELEMETRY #{selectedHotspot.index}</span>
             <button
               onClick={() => setSelectedHotspot(null)}
               className="text-muted-foreground hover:text-foreground"
             >
-              ✕
+              <X className="size-3" />
             </button>
           </div>
           <div className="mt-1.5 grid grid-cols-2 gap-1 text-[9px]">

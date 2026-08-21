@@ -238,9 +238,9 @@ function LakeOverviewView({
           />
         </div>
         <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
-          <span>🟢 {aggregates.cleanedGrids} Cleaned</span>
-          <span>🟡 {aggregates.activeGrids} Active</span>
-          <span>⚪ {aggregates.untouchedGrids} Untouched</span>
+          <span className="flex items-center gap-1"><span className="size-1.5 rounded-full bg-emerald-500 inline-block" /> {aggregates.cleanedGrids} Cleaned</span>
+          <span className="flex items-center gap-1"><span className="size-1.5 rounded-full bg-amber-500 inline-block" /> {aggregates.activeGrids} Active</span>
+          <span className="flex items-center gap-1"><span className="size-1.5 rounded-full bg-muted-foreground/50 inline-block" /> {aggregates.untouchedGrids} Untouched</span>
         </div>
       </div>
 
@@ -265,19 +265,9 @@ function LakeOverviewView({
           )}
         </button>
 
-        {!lake.boundaryLocked ? (
-          <button
-            onClick={onStartEditBoundary}
-            className="flex w-full items-center justify-center gap-2 rounded-lg border border-border bg-background py-2 text-xs font-semibold text-foreground transition-colors hover:bg-accent"
-          >
-            <Edit3 className="size-3.5 text-primary" />
-            Edit Lake Boundary (One-time)
-          </button>
-        ) : (
-          <div className="rounded-md bg-secondary/50 py-1.5 text-center text-[10px] font-medium text-muted-foreground">
-            🔒 Boundary Locked & Surveyed
-          </div>
-        )}
+        <div className="rounded-md bg-secondary/50 py-1.5 text-center text-[10px] font-medium text-muted-foreground">
+          Boundary Locked & Surveyed
+        </div>
 
         <button
           onClick={onOpenClearModal}

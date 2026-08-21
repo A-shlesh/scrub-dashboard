@@ -11,12 +11,15 @@ import {
   type GridSensorData,
   type LakeEntity,
 } from "@/lib/water-data";
+import { OSM_STYLES } from "./map-hud";
+import { fetchOsmWaterBody } from "@/lib/osm-water-service";
 
 
 export type MapHandle = {
   flyTo: (lng: number, lat: number, zoom?: number) => void;
 };
 
+const TOKEN = import.meta.env['VITE_LOVABLE_CONNECTOR_MAPBOX_PUBLIC_TOKEN'] as string;
 
 
 type GridResult = {
@@ -109,14 +112,16 @@ export default function LiveMap({
   useEffect(() => {
     if (!container.current || mapRef.current) return;
     mapboxgl.accessToken = TOKEN;
+    const styleDef = OSM_STYLES[styleId] || styleId;
     const map = new mapboxgl.Map({
       container: container.current,
-      style: styleId,
+      style: OSM_STYLES[styleId] || OSM_STYLES["osm-standard"],
       center: [77.5600, 12.9350],
       zoom: 12.2,
       attributionControl: true,
     });
     mapRef.current = map;
+    map.keyboard.disable(); // Free arrow keys for dashboard button navigation
 
     map.addControl(new mapboxgl.NavigationControl({ visualizePitch: true }), "bottom-right");
     map.addControl(new mapboxgl.ScaleControl({ maxWidth: 110, unit: "metric" }), "bottom-right");
@@ -141,7 +146,7 @@ export default function LiveMap({
         return;
       }
 
-      // 2. If in Water Detection / Add Lake Mode
+      // 2. ONLY if user explicitly clicked "+ Add Lake"
       if (isDetectingRef.current) {
         detectWaterBodyAtPoint(map, e.point, [e.lngLat.lng, e.lngLat.lat]);
         return;
@@ -156,17 +161,7 @@ export default function LiveMap({
         return;
       }
 
-      // 4. Clicked directly on an unindexed water body on map
-      const waterLayers = getWaterLayerIds(map);
-      if (waterLayers.length > 0) {
-        const features = map.queryRenderedFeatures(e.point, { layers: waterLayers });
-        if (features && features.length > 0) {
-          detectWaterBodyAtPoint(map, e.point, [e.lngLat.lng, e.lngLat.lat]);
-          return;
-        }
-      }
-
-      // Clicked on empty land
+      // 4. Regular map navigation / click outside
       onSelectLake(null);
       onSelectGrid(null);
     });
@@ -201,126 +196,40 @@ export default function LiveMap({
   }
 
   /**
-   * REAL WATER BODY DETECTION CENTERED STRICTLY AT CURSOR POINT
+   * REAL ACCURATE OPENSTREETMAP WATER BODY DETECTION CENTERED AT CURSOR POINT
    */
-  function detectWaterBodyAtPoint(map: mapboxgl.Map, point: mapboxgl.Point, lngLat: [number, number]) {
-    const waterLayers = getWaterLayerIds(map);
-    const clickPointGeo = turf.point(lngLat);
+  async function detectWaterBodyAtPoint(map: mapboxgl.Map, point: mapboxgl.Point, lngLat: [number, number]) {
+    setDetectionNotice("Querying OpenStreetMap real shoreline...");
 
-    // 1. First check feature directly under the cursor point
-    const exactFeatures = map.queryRenderedFeatures(point, {
-      layers: waterLayers.length ? waterLayers : undefined,
-    });
+    try {
+      // 1. Direct query to OpenStreetMap Overpass database for the exact official lake polygon!
+      const osmWater = await fetchOsmWaterBody(lngLat[0], lngLat[1]);
+      if (osmWater && osmWater.boundary.length >= 3) {
+        setDetectionNotice(`Real OpenStreetMap shoreline loaded for "${osmWater.name}" (${osmWater.boundary.length} vertices)`);
+        setTimeout(() => setDetectionNotice(null), 3500);
 
-    let matchedPolygon: GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon> | null = null;
+        onWaterDetected({
+          name: osmWater.name,
+          zone: osmWater.zone,
+          lng: lngLat[0],
+          lat: lngLat[1],
+          areaHa: osmWater.areaHa,
+          boundary: osmWater.boundary,
+        });
 
-    for (const f of exactFeatures) {
-      if (f.geometry.type === "Polygon" || f.geometry.type === "MultiPolygon") {
-        try {
-          if (turf.booleanPointInPolygon(clickPointGeo, f as never)) {
-            matchedPolygon = f as GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon>;
-            break;
-          }
-        } catch {
-          /* noop */
-        }
+        map.flyTo({ center: [lngLat[0], lngLat[1]], zoom: 15.6, duration: 800 });
+        return;
       }
+    } catch (err) {
+      console.warn("[scrub] OSM Overpass lookup error", err);
     }
 
-    // 2. If not found directly, check a tight 40px radius around cursor
-    if (!matchedPolygon) {
-      const bbox: [mapboxgl.PointLike, mapboxgl.PointLike] = [
-        [point.x - 40, point.y - 40],
-        [point.x + 40, point.y + 40],
-      ];
-      const nearby = map.queryRenderedFeatures(bbox, {
-        layers: waterLayers.length ? waterLayers : undefined,
-      });
+    setDetectionNotice("Custom lake location. Click around the shoreline to add vertices or drag points.");
+    setTimeout(() => setDetectionNotice(null), 4000);
 
-      for (const f of nearby) {
-        if (f.geometry.type === "Polygon" || f.geometry.type === "MultiPolygon") {
-          try {
-            if (turf.booleanPointInPolygon(clickPointGeo, f as never)) {
-              matchedPolygon = f as GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon>;
-              break;
-            }
-          } catch {
-            /* noop */
-          }
-        }
-      }
-    }
-
-    // Extract OSM label name if available near cursor
-    const labelLayers = getWaterLabelLayerIds(map);
-    const labelFeatures = labelLayers.length
-      ? map.queryRenderedFeatures(
-          [
-            [point.x - 80, point.y - 80],
-            [point.x + 80, point.y + 80],
-          ],
-          { layers: labelLayers },
-        )
-      : [];
-
-    const osmName =
-      labelFeatures[0]?.properties?.name ||
-      labelFeatures[0]?.properties?.name_en ||
-      matchedPolygon?.properties?.name ||
-      matchedPolygon?.properties?.name_en ||
-      "";
-
-    // 3. If real vector polygon directly under cursor was found
-    if (matchedPolygon) {
-      try {
-        let coords: [number, number][] = [];
-        if (matchedPolygon.geometry.type === "Polygon") {
-          coords = matchedPolygon.geometry.coordinates[0] as [number, number][];
-        } else if (matchedPolygon.geometry.type === "MultiPolygon") {
-          // Find the sub-polygon containing clickPoint
-          for (const polyCoords of matchedPolygon.geometry.coordinates) {
-            const subPoly = turf.polygon(polyCoords as [number, number][][]);
-            if (turf.booleanPointInPolygon(clickPointGeo, subPoly)) {
-              coords = polyCoords[0] as [number, number][];
-              break;
-            }
-          }
-          if (!coords.length) {
-            coords = matchedPolygon.geometry.coordinates[0]![0] as [number, number][];
-          }
-        }
-
-        if (coords.length >= 3) {
-          const simplified = turf.simplify(turf.polygon([coords]), {
-            tolerance: 0.00006,
-            highQuality: true,
-          });
-          const simplifiedCoords = (
-            simplified.geometry.coordinates[0] as [number, number][]
-          ).slice(0, -1);
-
-          const areaHa = +(turf.area(matchedPolygon as never) / 10000).toFixed(1);
-
-          onWaterDetected({
-            name: osmName || `Lake @ ${lngLat[1].toFixed(4)}, ${lngLat[0].toFixed(4)}`,
-            zone: "South",
-            lng: lngLat[0],
-            lat: lngLat[1],
-            areaHa: Math.max(1, areaHa),
-            boundary: simplifiedCoords,
-          });
-
-          map.flyTo({ center: [lngLat[0], lngLat[1]], zoom: 15.6, duration: 800 });
-          return;
-        }
-      } catch (err) {
-        console.warn("[scrub] parse error on matched polygon", err);
-      }
-    }
-
-    // 4. Fallback: Place editable perimeter centered EXACTLY at cursor location
-    const dLat = 0.0012;
-    const dLng = 0.0016;
+    // 2. Fallback: Place clean initial polygon centered at cursor for manual outline
+    const dLat = 0.0010;
+    const dLng = 0.0014;
     const initialPerimeter: [number, number][] = [
       [lngLat[0], lngLat[1] + dLat],
       [lngLat[0] + dLng * 0.9, lngLat[1] + dLat * 0.5],
@@ -331,11 +240,11 @@ export default function LiveMap({
     ];
 
     onWaterDetected({
-      name: osmName || `Lake @ ${lngLat[1].toFixed(4)}, ${lngLat[0].toFixed(4)}`,
+      name: `Water Body @ ${lngLat[1].toFixed(4)}, ${lngLat[0].toFixed(4)}`,
       zone: "South",
       lng: lngLat[0],
       lat: lngLat[1],
-      areaHa: 10,
+      areaHa: 8.5,
       boundary: initialPerimeter,
     });
 
@@ -350,7 +259,8 @@ export default function LiveMap({
     initialStyle.current = styleId;
     cleanupAllGrids();
     gridCache.current = {};
-    map.setStyle(styleId);
+    const styleDef = OSM_STYLES[styleId] || styleId;
+    map.setStyle(styleDef);
     map.once("style.load", () => {
       initBoundaryDrawingSource(map);
       if (selectedLakeRef.current) {
@@ -472,6 +382,22 @@ export default function LiveMap({
       }
     }
   }, [selectedGridId, selectedLake]);
+
+  // ---------------- Precision Crosshair Cursor on Add Lake ----------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const canvas = map.getCanvas();
+    if (!canvas) return;
+
+    if (isDetectingWater) {
+      canvas.style.cursor = "crosshair";
+    } else if (isEditingBoundary) {
+      canvas.style.cursor = "crosshair";
+    } else {
+      canvas.style.cursor = "";
+    }
+  }, [isDetectingWater, isEditingBoundary]);
 
   // ---------------- Boundary Editing Init ----------------
   useEffect(() => {
@@ -787,7 +713,12 @@ export default function LiveMap({
 
   return (
     <div className="relative h-full w-full">
-      <div ref={container} className="absolute inset-0 h-full w-full" />
+      <div
+        ref={container}
+        className={`absolute inset-0 h-full w-full ${
+          isDetectingWater || isEditingBoundary ? "!cursor-crosshair [&_.maplibregl-canvas]:!cursor-crosshair" : ""
+        }`}
+      />
 
       {/* Floating Notice Toast */}
       {detectionNotice && (
@@ -798,7 +729,7 @@ export default function LiveMap({
 
       {/* Floating Toolbar when Boundary Editing is Active with Editable Lake Name & Zone */}
       {isEditingBoundary && selectedLake && (
-        <div className="absolute top-4 left-1/2 z-[800] flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-primary/40 bg-background/95 p-2.5 shadow-2xl backdrop-blur-xl animate-in zoom-in-95">
+        <div className="absolute top-4 left-1/2 z-[800] flex -translate-x-1/2 items-center gap-2.5 rounded-xl border border-primary/40 bg-background/95 px-4 py-2 shadow-2xl backdrop-blur-xl animate-in zoom-in-95">
           {/* Editable Name Input */}
           <div className="flex items-center gap-1.5">
             <span className="text-[11px] font-bold uppercase tracking-wider text-primary">
@@ -810,7 +741,7 @@ export default function LiveMap({
               value={editName}
               onChange={(e) => setEditName(e.target.value)}
               placeholder="e.g. Hosakerahalli Lake"
-              className="w-44 rounded-lg border border-border bg-secondary/80 px-2.5 py-1 text-xs font-bold text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary/30"
+              className="w-48 rounded-lg border border-border bg-secondary/80 px-2.5 py-1 text-xs font-bold text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary/30"
             />
           </div>
 
@@ -818,7 +749,7 @@ export default function LiveMap({
           <select
             value={editZone}
             onChange={(e) => setEditZone(e.target.value)}
-            className="rounded-lg border border-border bg-secondary/80 px-2 py-1 text-xs text-foreground outline-none focus:border-primary"
+            className="rounded-lg border border-border bg-secondary/80 px-2.5 py-1 text-xs text-foreground outline-none focus:border-primary"
           >
             {ZONES.map((z) => (
               <option key={z} value={z}>
@@ -827,29 +758,11 @@ export default function LiveMap({
             ))}
           </select>
 
-          <span className="font-mono text-[11px] text-muted-foreground">
+          <span className="font-mono text-[11px] text-muted-foreground whitespace-nowrap">
             ({editVertices.length} vertices)
           </span>
 
-          <div className="h-4 w-px bg-border mx-0.5" />
-
-          <button
-            type="button"
-            onClick={() => setEditVertices((prev) => prev.slice(0, -1))}
-            disabled={editVertices.length === 0}
-            className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-          >
-            Undo
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setEditVertices([])}
-            disabled={editVertices.length === 0}
-            className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-40"
-          >
-            Clear
-          </button>
+          <div className="h-5 w-px bg-border mx-1" />
 
           <button
             type="button"
@@ -860,15 +773,15 @@ export default function LiveMap({
               }
             }}
             disabled={editVertices.length < 3 || !editName.trim()}
-            className="rounded-lg bg-emerald-500 px-3.5 py-1 text-xs font-bold text-white shadow-sm hover:bg-emerald-600 disabled:opacity-40 transition-colors"
+            className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-bold text-black shadow-sm hover:bg-emerald-400 disabled:opacity-40 transition-colors"
           >
-            Save & Lock Boundary (Permanent)
+            Save Lake
           </button>
 
           <button
             type="button"
             onClick={onCancelEditBoundary}
-            className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             Cancel
           </button>

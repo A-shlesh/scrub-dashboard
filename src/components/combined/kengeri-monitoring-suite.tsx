@@ -139,11 +139,11 @@ export function KengeriMonitoringSuite() {
       <div className="flex flex-wrap items-center justify-between border-b border-panel-border bg-panel px-2 py-1">
         <div className="flex flex-wrap items-center gap-1">
           {[
-            { id: "overview", label: "🗺️ Live Map & Nav", icon: Compass },
-            { id: "wqi", label: "🧪 WQI & Remediation", icon: TrendingUp },
-            { id: "pollution", label: "🎯 Hotspots & Plume", icon: Flame },
-            { id: "analytics", label: "🔬 Advanced Analytics", icon: Activity },
-            { id: "alerts", label: `🚨 Threat Feed (${sim.anomalies.length})`, icon: AlertTriangle },
+            { id: "overview", label: "Live Map & Nav", icon: Compass },
+            { id: "wqi", label: "WQI & Remediation", icon: TrendingUp },
+            { id: "pollution", label: "Hotspots & Plume", icon: Flame },
+            { id: "analytics", label: "Advanced Analytics", icon: Activity },
+            { id: "alerts", label: `Threat Feed (${sim.anomalies.length})`, icon: AlertTriangle },
           ].map((tab) => (
             <button
               key={tab.id}

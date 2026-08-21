@@ -138,7 +138,7 @@ export function AlertsPanel({
       <div className="max-h-[380px] space-y-1.5 overflow-y-auto pr-1">
         {filtered.length === 0 ? (
           <div className="py-8 text-center font-mono text-[10px] text-emerald-400">
-            ✓ NO THREAT OR ANOMALY BREACHES DETECTED
+            NO THREAT OR ANOMALY BREACHES DETECTED
           </div>
         ) : (
           filtered.map((a) => (
@@ -176,7 +176,7 @@ export function AlertsPanel({
               <div className="text-right font-mono text-[8.5px] text-muted-foreground">
                 <div>{new Date(a.timestamp).toLocaleTimeString()}</div>
                 <div className="text-data opacity-0 transition-opacity group-hover:opacity-100">
-                  📍 {a.latitude.toFixed(5)}, {a.longitude.toFixed(5)}
+                  {a.latitude.toFixed(5)}, {a.longitude.toFixed(5)}
                 </div>
               </div>
             </div>

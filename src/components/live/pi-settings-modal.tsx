@@ -1,6 +1,7 @@
 import { Check, Globe, RefreshCw, Server, Wifi, X } from "lucide-react";
 import { useState } from "react";
 import { getPiEndpoint, savePiEndpoint } from "@/lib/robot-telemetry-service";
+import { useKeyboardArrowNav } from "@/lib/keyboard-nav";
 
 export function PiSettingsModal({
   isOpen,
@@ -9,6 +10,7 @@ export function PiSettingsModal({
   isOpen: boolean;
   onClose: () => void;
 }) {
+  const containerRef = useKeyboardArrowNav<HTMLDivElement>(isOpen, onClose);
   const [url, setUrl] = useState(getPiEndpoint());
   const [testStatus, setTestStatus] = useState<"idle" | "testing" | "success" | "failed">("idle");
   const [testMsg, setTestMsg] = useState("");
@@ -50,7 +52,10 @@ export function PiSettingsModal({
 
   return (
     <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border border-border/80 bg-background/95 p-6 shadow-2xl backdrop-blur-xl animate-in fade-in zoom-in-95">
+      <div
+        ref={containerRef}
+        className="w-full max-w-md rounded-2xl border border-border/80 bg-background/95 p-6 shadow-2xl backdrop-blur-xl animate-in fade-in zoom-in-95"
+      >
         <div className="flex items-center justify-between border-b border-border/60 pb-3">
           <div className="flex items-center gap-2.5">
             <div className="flex size-9 items-center justify-center rounded-xl bg-primary/10 text-primary">

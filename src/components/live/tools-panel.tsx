@@ -75,7 +75,7 @@ export function ToolsPanel({
         className={`mt-1.5 w-full ${btn(placeMode === "boundary")}`}
         onClick={() => onPlaceMode(placeMode === "boundary" ? null : "boundary")}
       >
-        <Edit3 className="size-3" /> {placeMode === "boundary" ? "Drawing Boundary..." : "✏️ Edit / Draw Boundary"}
+        <Edit3 className="size-3" /> {placeMode === "boundary" ? "Drawing Boundary..." : "Edit / Draw Boundary"}
       </button>
 
       <button className={`mt-1.5 w-full ${btn(showGrid)}`} onClick={() => onShowGrid(!showGrid)}>
@@ -86,7 +86,7 @@ export function ToolsPanel({
       {placeMode === "boundary" && (
         <div className="mt-2 border border-signal/60 bg-signal/15 p-2.5 font-mono text-[9.5px]">
           <div className="flex items-center justify-between font-bold text-signal">
-            <span>✏️ CUSTOM SHORELINE EDITOR</span>
+            <span>CUSTOM SHORELINE EDITOR</span>
             <span>{boundaryPointsCount} pts</span>
           </div>
           <p className="mt-1 text-[8.5px] leading-tight text-foreground/80">
