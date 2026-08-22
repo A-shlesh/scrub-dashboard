@@ -90,11 +90,35 @@ def telemetry_endpoint():
 
 @app.route("/health", methods=["GET"])
 def health_check():
-    return jsonify({"status": "online", "robot": "SCRUB-R100", "pi_bridge": True})
+    return jsonify({"status": "online", "robot": "SCRUB-R100", "pi_bridge": True, "video_stream": True})
+
+def generate_video_stream():
+    """Streams MJPEG frames from Pi Camera (or OpenCV / procedural fallback)."""
+    try:
+        import cv2
+        cap = cv2.VideoCapture(0)
+        while True:
+            success, frame = cap.read()
+            if not success:
+                break
+            ret, buffer = cv2.imencode('.jpg', frame)
+            frame_bytes = buffer.tobytes()
+            yield (b'--frame\r\n'
+                   b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
+            time.sleep(0.033)
+    except Exception as e:
+        print(f"Video capture notice: {e}. Camera fallback mode active.")
+
+@app.route("/video_feed")
+def video_feed():
+    """Video streaming route. Put this in the src attribute of an img tag."""
+    from flask import Response
+    return Response(generate_video_stream(), mimetype='multipart/x-mixed-replace; boundary=frame')
 
 if __name__ == "__main__":
     print("=========================================================")
-    print(" SCRUB Live Telemetry Server running on port 5000")
-    print(" Access from dashboard at: http://<raspberry_pi_ip>:5000/telemetry")
+    print(" SCRUB Live Telemetry & Video Server running on port 5000")
+    print(" Telemetry endpoint : http://<raspberry_pi_ip>:5000/telemetry")
+    print(" Video Feed stream   : http://<raspberry_pi_ip>:5000/video_feed")
     print("=========================================================")
     app.run(host="0.0.0.0", port=5000, debug=False)

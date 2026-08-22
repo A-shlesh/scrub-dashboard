@@ -30,7 +30,7 @@ export function KengeriLivePanel({
   alertCount,
 }: {
   reading: SensorReading;
-  prevReading?: SensorReading;
+  prevReading?: SensorReading | undefined;
   overallWqi: number;
   totalReadings: number;
   maxReadings: number;

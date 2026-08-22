@@ -8,12 +8,16 @@ import { LocationSearchBar } from "@/components/live/location-search-bar";
 import { LiveStreamHud } from "@/components/live/live-stream-hud";
 import { LiveTelemetryModal } from "@/components/live/live-telemetry-modal";
 import { PiSettingsModal } from "@/components/live/pi-settings-modal";
+import { LiveVideoPanel } from "@/components/live/live-video-panel";
+import { AnalyticsModal } from "@/components/live/analytics-modal";
+import { ThreatsModal } from "@/components/live/threats-modal";
 import { BASEMAPS, MapHud } from "@/components/live/map-hud";
 import type { MapHandle } from "@/components/live/live-map";
 import {
   fetchLiveHardwareTelemetry,
   type HardwareTelemetryPacket,
 } from "@/lib/robot-telemetry-service";
+import { subscribeToFirebaseTelemetry } from "@/lib/firebase-telemetry-service";
 import {
   strHash,
   type GridSensorData,
@@ -21,17 +25,19 @@ import {
 } from "@/lib/water-data";
 import { useKeyboardArrowNav } from "@/lib/keyboard-nav";
 import {
+  Activity,
   Crosshair,
   Layers,
   Play,
   Plus,
   RefreshCw,
   Settings,
+  ShieldAlert,
   Square,
   Trash2,
+  Video,
 } from "lucide-react";
-
-const LiveMap = lazy(() => import("@/components/live/live-map"));
+import LiveMap from "@/components/live/live-map";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -77,6 +83,9 @@ function BasinObservatory() {
   const [streamPacketCount, setStreamPacketCount] = useState(0);
   const [isTelemetryModalOpen, setIsTelemetryModalOpen] = useState(false);
   const [isPiSettingsOpen, setIsPiSettingsOpen] = useState(false);
+  const [isVideoOpen, setIsVideoOpen] = useState(false);
+  const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
+  const [isThreatsOpen, setIsThreatsOpen] = useState(false);
   const [robotLocation, setRobotLocation] = useState<{
     lat: number;
     lng: number;
@@ -86,6 +95,7 @@ function BasinObservatory() {
   const [showStreamHud, setShowStreamHud] = useState(false);
   const sessionRunIndexRef = useRef(0);
   const streamIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const firebaseUnsubRef = useRef<(() => void) | null>(null);
   const mapHandle = useRef<MapHandle | null>(null);
   const topNavRef = useKeyboardArrowNav<HTMLElement>(true);
 
@@ -304,11 +314,99 @@ function BasinObservatory() {
   );
 
   /**
+   * FIREBASE LIVE PACKET HANDLER:
+   * Extracts real-time GPS & sensor payload from Firebase and updates map and grids immediately!
+   */
+  const handleFirebasePacket = useCallback(
+    (packet: HardwareTelemetryPacket) => {
+      setLatestPacket(packet);
+      setStreamPacketCount((c) => c + 1);
+
+      const liveGps = {
+        lat: packet.gps.lat,
+        lng: packet.gps.lng,
+        compass: packet.compass,
+      };
+
+      setLockedGps(liveGps);
+      setRobotLocation(liveGps);
+
+      // Smoothly track / focus to live GPS on map
+      mapHandle.current?.flyTo(packet.gps.lng, packet.gps.lat, 16.2);
+
+      // Check if live GPS matches any registered lake & survey sector
+      const robotPoint = turf.point([packet.gps.lng, packet.gps.lat]);
+      let matchedLake: LakeEntity | null = null;
+      let matchedGridCell: GridSensorData | null = null;
+
+      for (const lake of lakes) {
+        if (lake.boundary && lake.boundary.length >= 3) {
+          try {
+            const poly = turf.polygon([[...lake.boundary, lake.boundary[0]!]]);
+            if (turf.booleanPointInPolygon(robotPoint, poly)) {
+              matchedLake = lake;
+              break;
+            }
+          } catch {
+            /* noop */
+          }
+        }
+      }
+
+      if (matchedLake && matchedLake.grids && matchedLake.grids.length > 0) {
+        let bestDist = Infinity;
+        for (const g of matchedLake.grids) {
+          const d = (g.gps[0] - packet.gps.lat) ** 2 + (g.gps[1] - packet.gps.lng) ** 2;
+          if (d < bestDist) {
+            bestDist = d;
+            matchedGridCell = g;
+          }
+        }
+
+        if (matchedGridCell) {
+          packet.matchedGridCode = matchedGridCell.code;
+          packet.matchedLakeName = matchedLake.name;
+          setSelectedLakeId(matchedLake.id);
+          setSelectedGrid(matchedGridCell);
+
+          setLakes((prev) =>
+            prev.map((l) => {
+              if (l.id === matchedLake!.id) {
+                const updated = (l.grids ?? []).map((grid) => {
+                  if (grid.id === matchedGridCell!.id) {
+                    return {
+                      ...grid,
+                      state: "cleaned" as const,
+                      tds: packet.sensors.tds,
+                      turbidity: packet.sensors.turbidity,
+                      ph: packet.sensors.ph,
+                      dhtTemp: packet.sensors.air_temperature,
+                      dhtHumidity: packet.sensors.humidity,
+                    };
+                  }
+                  return grid;
+                });
+                return { ...l, grids: updated };
+              }
+              return l;
+            }),
+          );
+        }
+      }
+    },
+    [lakes],
+  );
+
+  /**
    * STOP STREAM BUTTON:
-   * Permanently stops the 0.5Hz polling loop for this session
+   * Permanently stops the Firebase listener or 0.5Hz polling loop
    */
   const handleStopStream = useCallback(() => {
     setIsStreaming(false);
+    if (firebaseUnsubRef.current) {
+      firebaseUnsubRef.current();
+      firebaseUnsubRef.current = null;
+    }
     if (streamIntervalRef.current) {
       clearInterval(streamIntervalRef.current);
       streamIntervalRef.current = null;
@@ -317,53 +415,62 @@ function BasinObservatory() {
 
   /**
    * START STREAM BUTTON:
-   * Captures fresh, new GPS coordinates, locks position statically, and streams sensors every 2s (0.5 Hz)
+   * Connects to active gateway (Firebase Cloud Stream or local Raspberry Pi)
    */
   const handleStartStream = useCallback(async () => {
     setIsFetchingTelemetry(true);
     try {
       sessionRunIndexRef.current += 1;
-      const currentRun = sessionRunIndexRef.current;
+      const gatewaySource = localStorage.getItem("scrub_active_gateway_source") || "firebase";
 
-      const fallbackCenter: [number, number] = selectedLake
-        ? [selectedLake.lat, selectedLake.lng]
-        : [13.0827, 80.2707];
-
-      // 1. Capture brand-new GPS coordinates for this run
-      const initialPacket = await fetchLiveHardwareTelemetry(fallbackCenter, currentRun);
-      const initialGps = {
-        lat: initialPacket.gps.lat,
-        lng: initialPacket.gps.lng,
-        compass: initialPacket.compass,
-      };
-
-      setLockedGps(initialGps);
-      setRobotLocation(initialGps);
-      mapHandle.current?.flyTo(initialGps.lng, initialGps.lat, 16.0);
-
-      setLatestPacket(initialPacket);
-      setStreamPacketCount(1);
       setShowStreamHud(true);
       setIsStreaming(true);
 
-      // 2. Start 0.5 Hz (2000 ms) stream interval
-      if (streamIntervalRef.current) {
-        clearInterval(streamIntervalRef.current);
-      }
+      if (gatewaySource === "firebase") {
+        if (firebaseUnsubRef.current) {
+          firebaseUnsubRef.current();
+        }
+        firebaseUnsubRef.current = subscribeToFirebaseTelemetry(handleFirebasePacket);
+      } else {
+        const fallbackCenter: [number, number] = selectedLake
+          ? [selectedLake.lat, selectedLake.lng]
+          : [13.0827, 80.2707];
 
-      streamIntervalRef.current = setInterval(() => {
-        pollTelemetryTick(initialGps);
-      }, 2000); // 2 seconds lag / 0.5 Hz frequency
+        const initialPacket = await fetchLiveHardwareTelemetry(fallbackCenter, sessionRunIndexRef.current);
+        const initialGps = {
+          lat: initialPacket.gps.lat,
+          lng: initialPacket.gps.lng,
+          compass: initialPacket.compass,
+        };
+
+        setLockedGps(initialGps);
+        setRobotLocation(initialGps);
+        mapHandle.current?.flyTo(initialGps.lng, initialGps.lat, 16.0);
+
+        setLatestPacket(initialPacket);
+        setStreamPacketCount(1);
+
+        if (streamIntervalRef.current) {
+          clearInterval(streamIntervalRef.current);
+        }
+
+        streamIntervalRef.current = setInterval(() => {
+          pollTelemetryTick(initialGps);
+        }, 2000);
+      }
     } catch (err) {
       console.error("[scrub] start stream error", err);
     } finally {
       setIsFetchingTelemetry(false);
     }
-  }, [selectedLake, pollTelemetryTick]);
+  }, [selectedLake, pollTelemetryTick, handleFirebasePacket]);
 
-  // Clean up interval timer on unmount
+  // Clean up interval timer and Firebase listener on unmount
   useEffect(() => {
     return () => {
+      if (firebaseUnsubRef.current) {
+        firebaseUnsubRef.current();
+      }
       if (streamIntervalRef.current) {
         clearInterval(streamIntervalRef.current);
       }
@@ -445,7 +552,7 @@ function BasinObservatory() {
         </div>
 
         {/* Center / Right Controls with clean balanced spacing */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           {/* Area, Locality & Lake Search (Map Geocoder) */}
           <LocationSearchBar
             lakes={lakes}
@@ -454,6 +561,43 @@ function BasinObservatory() {
             }}
             onSelectLake={handleSelectLake}
           />
+
+          {/* Live Robot POV Video Stream Trigger */}
+          <button
+            onClick={() => setIsVideoOpen((prev) => !prev)}
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all ${
+              isVideoOpen
+                ? "border-primary bg-primary text-primary-foreground font-bold shadow-md"
+                : "border-border/80 bg-background/90 text-foreground hover:bg-accent"
+            }`}
+            title="Open Live RPi Camera Video Feed & Robot POV"
+          >
+            <Video className="size-3.5 text-primary" />
+            <span className="hidden sm:inline">Video Feed</span>
+          </button>
+
+          {/* Reclamation Analytics Trigger */}
+          <button
+            onClick={() => setIsAnalyticsOpen(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-border/80 bg-background/90 px-3 py-1.5 text-xs font-semibold text-foreground shadow-sm hover:bg-accent transition-all"
+            title="Open Basin & Lake Reclamation Analytics"
+          >
+            <Activity className="size-3.5 text-primary" />
+            <span className="hidden sm:inline">Analytics</span>
+          </button>
+
+          {/* Threats & Anomaly Feed Trigger */}
+          <button
+            onClick={() => setIsThreatsOpen(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-border/80 bg-background/90 px-3 py-1.5 text-xs font-semibold text-foreground shadow-sm hover:bg-accent transition-all relative"
+            title="Open Live Threat & Anomaly Surveillance Feed"
+          >
+            <ShieldAlert className="size-3.5 text-destructive" />
+            <span className="hidden sm:inline">Threats</span>
+            <span className="rounded-full bg-destructive px-1.5 py-0.2 text-[9px] font-bold text-destructive-foreground">
+              2
+            </span>
+          </button>
 
           {/* Quick Add Lake Trigger */}
           <button
@@ -619,25 +763,23 @@ function BasinObservatory() {
         )}
 
         {/* Center Map Workspace */}
-        <main className="relative flex-1">
+        <main className="relative flex-1 h-full w-full overflow-hidden">
           <ClientOnly fallback={<div className="grid h-full place-items-center font-mono text-xs text-muted-foreground">INITIALISING OBSERVATORY MAP…</div>}>
-            <Suspense fallback={<div className="grid h-full place-items-center font-mono text-xs text-muted-foreground">INITIALISING OBSERVATORY MAP…</div>}>
-              <LiveMap
-                lakes={lakes}
-                selectedLake={draftLake || selectedLake}
-                selectedGridId={selectedGrid?.id ?? null}
-                robotLocation={robotLocation}
-                onSelectLake={handleSelectLake}
-                onSelectGrid={handleSelectGrid}
-                registerHandle={(h) => (mapHandle.current = h)}
-                styleId={styleId}
-                isDetectingWater={isDetectingWater}
-                isEditingBoundary={isEditingBoundary}
-                onWaterDetected={handleWaterDetected}
-                onSaveCustomBoundary={handleSaveCustomBoundary}
-                onCancelEditBoundary={handleCancelEditBoundary}
-              />
-            </Suspense>
+            <LiveMap
+              lakes={lakes}
+              selectedLake={draftLake || selectedLake}
+              selectedGridId={selectedGrid?.id ?? null}
+              robotLocation={robotLocation}
+              onSelectLake={handleSelectLake}
+              onSelectGrid={handleSelectGrid}
+              registerHandle={(h) => (mapHandle.current = h)}
+              styleId={styleId}
+              isDetectingWater={isDetectingWater}
+              isEditingBoundary={isEditingBoundary}
+              onWaterDetected={handleWaterDetected}
+              onSaveCustomBoundary={handleSaveCustomBoundary}
+              onCancelEditBoundary={handleCancelEditBoundary}
+            />
           </ClientOnly>
 
           {/* Floating Live Stream HUD (Real-time 0.5Hz sensor stream) */}
@@ -690,6 +832,31 @@ function BasinObservatory() {
       <PiSettingsModal
         isOpen={isPiSettingsOpen}
         onClose={() => setIsPiSettingsOpen(false)}
+      />
+
+      {/* Live Robot Camera Video Feed Panel */}
+      <LiveVideoPanel
+        isOpen={isVideoOpen}
+        onClose={() => setIsVideoOpen(false)}
+        telemetry={latestPacket}
+        isStreaming={isStreaming}
+        onOpenPiSettings={() => setIsPiSettingsOpen(true)}
+      />
+
+      {/* Basin & Lake Reclamation Analytics Modal */}
+      <AnalyticsModal
+        isOpen={isAnalyticsOpen}
+        onClose={() => setIsAnalyticsOpen(false)}
+        lakes={lakes}
+        onSelectLake={handleSelectLake}
+      />
+
+      {/* Threats & Anomaly Surveillance Modal */}
+      <ThreatsModal
+        isOpen={isThreatsOpen}
+        onClose={() => setIsThreatsOpen(false)}
+        lakes={lakes}
+        onNavigateToLake={handleSelectLake}
       />
 
       {/* Destructive Clear Lake Confirmation Modal */}

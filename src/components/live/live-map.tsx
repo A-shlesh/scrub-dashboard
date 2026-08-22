@@ -19,13 +19,74 @@ export type MapHandle = {
   flyTo: (lng: number, lat: number, zoom?: number) => void;
 };
 
-const TOKEN = import.meta.env['VITE_LOVABLE_CONNECTOR_MAPBOX_PUBLIC_TOKEN'] as string;
+const TOKEN =
+  (import.meta.env["VITE_LOVABLE_CONNECTOR_MAPBOX_PUBLIC_TOKEN"] as string) ||
+  (import.meta.env["VITE_MAPBOX_TOKEN"] as string) ||
+  (import.meta.env["VITE_MAPBOX_ACCESS_TOKEN"] as string) ||
+  (import.meta.env["VITE_MAP_TOKEN"] as string) ||
+  "";
+
+const ENV_MAP_STYLE =
+  (import.meta.env["VITE_MAP_STYLE_URL"] as string) ||
+  (import.meta.env["VITE_MAP_STYLE"] as string) ||
+  (import.meta.env["VITE_MAP_LINK"] as string) ||
+  (import.meta.env["VITE_MAPBOX_STYLE"] as string);
 
 
 type GridResult = {
   boundary: GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon>;
   cells: GridSensorData[];
 };
+
+export type HeatmapMode = "status" | "tds" | "turbidity" | "ph" | "temp" | "wqi";
+
+export function getGridMetric(grid: GridSensorData, mode: HeatmapMode) {
+  switch (mode) {
+    case "tds": {
+      const v = grid.tds;
+      let color = "#06b6d4"; // <250
+      if (v >= 500) color = "#ef4444";
+      else if (v >= 350) color = "#f59e0b";
+      else if (v >= 250) color = "#10b981";
+      return { color, label: `${v} ppm` };
+    }
+    case "turbidity": {
+      const v = grid.turbidity;
+      let color = "#06b6d4"; // <8
+      if (v >= 25) color = "#ef4444";
+      else if (v >= 15) color = "#f59e0b";
+      else if (v >= 8) color = "#10b981";
+      return { color, label: `${v} NTU` };
+    }
+    case "ph": {
+      const v = grid.ph;
+      let color = "#10b981";
+      if (v < 6.5) color = "#f43f5e";
+      else if (v > 8.5) color = "#a855f7";
+      else if (v > 7.6) color = "#06b6d4";
+      return { color, label: `pH ${v}` };
+    }
+    case "temp": {
+      const v = grid.dhtTemp;
+      let color = "#06b6d4";
+      if (v >= 32) color = "#ef4444";
+      else if (v >= 28) color = "#f59e0b";
+      else if (v >= 24) color = "#10b981";
+      return { color, label: `${v}°C` };
+    }
+    case "wqi": {
+      const v = grid.waterHealthIndex;
+      let color = "#10b981";
+      if (v < 40) color = "#ef4444";
+      else if (v < 60) color = "#f59e0b";
+      else if (v < 80) color = "#06b6d4";
+      return { color, label: `${v}/100` };
+    }
+    case "status":
+    default:
+      return { color: grid.color, label: grid.state.toUpperCase() };
+  }
+}
 
 export default function LiveMap({
   lakes,
@@ -74,6 +135,11 @@ export default function LiveMap({
   const robotMarker = useRef<mapboxgl.Marker | null>(null);
   const gridCache = useRef<Record<string, GridResult>>({});
   const activeLakeGrids = useRef<Set<string>>(new Set());
+
+  // Heatmap View Mode State
+  const [heatmapMode, setHeatmapMode] = useState<HeatmapMode>("status");
+  const heatmapModeRef = useRef(heatmapMode);
+  heatmapModeRef.current = heatmapMode;
 
   // Boundary editing state & editable name/zone
   const [editVertices, setEditVertices] = useState<[number, number][]>([]);
@@ -637,16 +703,20 @@ export default function LiveMap({
     const gridFillId = `lake-grid-fill-${lake.id}`;
     const gridLineId = `lake-grid-line-${lake.id}`;
 
-    const geojsonFeatures = result.cells.map((g) => ({
-      type: "Feature" as const,
-      geometry: g.geometry,
-      properties: {
-        id: g.id,
-        code: g.code,
-        state: g.state,
-        color: g.color,
-      },
-    }));
+    const geojsonFeatures = result.cells.map((g) => {
+      const metric = getGridMetric(g, heatmapModeRef.current);
+      return {
+        type: "Feature" as const,
+        geometry: g.geometry,
+        properties: {
+          id: g.id,
+          code: g.code,
+          state: g.state,
+          color: metric.color,
+          metricLabel: metric.label,
+        },
+      };
+    });
 
     const gridSrc = map.getSource(gridSrcId) as mapboxgl.GeoJSONSource | undefined;
     if (gridSrc) {
@@ -663,7 +733,7 @@ export default function LiveMap({
         source: gridSrcId,
         paint: {
           "fill-color": ["get", "color"],
-          "fill-opacity": ["match", ["get", "state"], "cleaned", 0.35, "active", 0.45, 0.2],
+          "fill-opacity": ["match", ["get", "state"], "cleaned", 0.38, "active", 0.48, 0.25],
         },
       });
 
@@ -697,6 +767,13 @@ export default function LiveMap({
       });
     }
   }
+
+  // Re-render grids when heatmap mode changes
+  useEffect(() => {
+    if (selectedLake) {
+      renderLakeGrids(selectedLake);
+    }
+  }, [heatmapMode, selectedLake]);
 
   function cleanupAllGrids() {
     const map = mapRef.current;
@@ -785,6 +862,93 @@ export default function LiveMap({
           >
             Cancel
           </button>
+        </div>
+      )}
+
+      {/* Floating Heatmap Parameter Selector & Scale Legend HUD */}
+      {selectedLake && !isEditingBoundary && (
+        <div className="absolute bottom-6 left-4 z-[400] flex flex-col gap-2 rounded-xl border border-border/80 bg-background/95 p-2.5 shadow-2xl backdrop-blur-xl animate-in fade-in">
+          <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-1.5 px-0.5">
+            <span className="text-[10.5px] font-bold uppercase tracking-wider text-primary">
+              Grid Heatmap Overlay
+            </span>
+            <span className="text-[9.5px] font-mono text-muted-foreground">
+              {heatmapMode === "status" ? "Survey Progress" : `Heatmap: ${heatmapMode.toUpperCase()}`}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {[
+              { id: "status", label: "Status" },
+              { id: "tds", label: "TDS" },
+              { id: "turbidity", label: "Turbidity" },
+              { id: "ph", label: "pH" },
+              { id: "temp", label: "Temp" },
+              { id: "wqi", label: "WQI" },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setHeatmapMode(tab.id as HeatmapMode)}
+                className={`rounded-md px-2.5 py-1 font-mono text-[10.5px] font-bold transition-all ${
+                  heatmapMode === tab.id
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "border border-border/60 bg-secondary/40 text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Dynamic Heatmap Scale Legend */}
+          {heatmapMode !== "status" && (
+            <div className="mt-1 border-t border-border/40 pt-1.5 px-0.5">
+              <div className="flex items-center justify-between text-[9px] font-mono text-muted-foreground mb-1">
+                <span>Safe / Low</span>
+                <span>Moderate</span>
+                <span>Critical Breach</span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-gradient-to-r from-cyan-400 via-emerald-400 via-amber-400 to-red-500" />
+              <div className="mt-1 flex items-center justify-between text-[8.5px] font-mono text-muted-foreground">
+                {heatmapMode === "tds" && (
+                  <>
+                    <span>&lt; 250 ppm</span>
+                    <span>350 ppm</span>
+                    <span>&gt; 500 ppm</span>
+                  </>
+                )}
+                {heatmapMode === "turbidity" && (
+                  <>
+                    <span>&lt; 8 NTU</span>
+                    <span>15 NTU</span>
+                    <span>&gt; 25 NTU</span>
+                  </>
+                )}
+                {heatmapMode === "ph" && (
+                  <>
+                    <span>pH 6.5</span>
+                    <span>pH 7.2 (Ideal)</span>
+                    <span>&lt;6.2 / &gt;8.6</span>
+                  </>
+                )}
+                {heatmapMode === "temp" && (
+                  <>
+                    <span>&lt; 24°C</span>
+                    <span>28°C</span>
+                    <span>&gt; 32°C</span>
+                  </>
+                )}
+                {heatmapMode === "wqi" && (
+                  <>
+                    <span>80-100 (Clean)</span>
+                    <span>60-79</span>
+                    <span>&lt; 40 (Severe)</span>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -32,3 +32,6 @@ dist-ssr
 *.sw?
 
 .env
+.env.*
+.env.local
+src/.env

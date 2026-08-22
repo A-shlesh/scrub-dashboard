@@ -37,6 +37,7 @@ export function AddLakeModal({
       lng: parsedLng,
       areaHa: parsedArea,
       coveragePct: 0,
+      boundary: [],
       startPoint: [+(parsedLng - 0.002).toFixed(6), +(parsedLat - 0.002).toFixed(6)],
       boundaryLocked: false, // unlocked so user can edit boundary
       lastDeployment: new Date().toISOString(),

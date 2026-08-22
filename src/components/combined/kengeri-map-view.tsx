@@ -6,7 +6,7 @@ import {
 } from "@/lib/kengeri-simulation";
 import { type PollutionCentroid, type SpatialCoverage } from "@/lib/water-analytics";
 import { cn } from "@/lib/utils";
-import { Crosshair, Eye, EyeOff, Layers, MapPin, Navigation, Radio, Sparkles } from "lucide-react";
+import { Crosshair, Eye, EyeOff, Layers, MapPin, Navigation, Radio, Sparkles, X } from "lucide-react";
 
 export function KengeriMapView({
   readings,

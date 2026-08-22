@@ -43,7 +43,7 @@ export function ClearLakeModal({
         setSelectedAction((prev) => (prev === "delete" ? "cancel" : "delete"));
       } else if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        if (selectedAction === "delete") {
+        if (selectedAction === "delete" && lake) {
           onConfirm(lake.id);
           onClose();
         } else {

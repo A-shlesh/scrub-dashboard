@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Edit3, Grid3x3, MapPin, Plus, RotateCcw, Save, Undo2, X } from "lucide-react";
-import { CELL_COLOR, ZONES, type Entity } from "@/lib/water-data";
+import { CELL_COLOR, ZONES, type LakeEntity } from "@/lib/water-data";
 
 export type PlaceMode = "lake" | "node" | "boundary" | null;
 export type PendingLake = { lng: number; lat: number };
@@ -30,10 +30,10 @@ export function ToolsPanel({
   pending: PendingLake | null;
   onCancelPending: () => void;
   onCreateLake: (name: string, zone: string, areaHa: number) => void;
-  customLakes: Entity[];
+  customLakes: LakeEntity[];
   markedCount: number;
-  onJump: (lake: Entity) => void;
-  selectedLake?: Entity | null;
+  onJump: (lake: LakeEntity) => void;
+  selectedLake?: LakeEntity | null;
   boundaryPointsCount?: number;
   onUndoBoundaryPoint?: () => void;
   onClearBoundaryPoints?: () => void;
